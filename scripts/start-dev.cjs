@@ -6,6 +6,9 @@ const children = [
   spawn(process.execPath, [path.resolve(__dirname, '..', 'server', 'cp-proxy.cjs')], {
     stdio: 'inherit',
   }),
+  spawn(process.execPath, [path.resolve(__dirname, '..', 'server', 'metro-proxy.cjs')], {
+    stdio: 'inherit',
+  }),
   spawn(process.execPath, [angularCli, 'serve', ...process.argv.slice(2)], {
     stdio: 'inherit',
   }),

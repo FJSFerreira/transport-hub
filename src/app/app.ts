@@ -26,6 +26,7 @@ import { StopsListComponent } from './components/stops-list.component';
 import { StatePanelComponent } from './components/state-panel.component';
 
 const VEHICLE_REFRESH_INTERVAL = 60_000;
+const ARRIVALS_REFRESH_INTERVAL = 60_000;
 const VEHICLE_MIN_ZOOM = 15;
 const INITIAL_MAP_CENTER = { latitude: 38.7223, longitude: -9.1393 };
 let preservedMapView: { latitude: number; longitude: number; zoom: number } | null = null;
@@ -157,6 +158,7 @@ export class App implements OnDestroy {
   private locationMarker?: L.CircleMarker;
   private markerUpdateTimer?: ReturnType<typeof setTimeout>;
   private arrivalsRequest?: Subscription;
+  private arrivalsRefreshTimer?: ReturnType<typeof setInterval>;
   private vehicleRequest?: Subscription;
   private vehicleRefreshTimer?: ReturnType<typeof setInterval>;
   private routeSubscription?: Subscription;
@@ -423,6 +425,7 @@ export class App implements OnDestroy {
 
   ngOnDestroy(): void {
     clearTimeout(this.markerUpdateTimer);
+    this.stopArrivalsUpdates();
     this.arrivalsRequest?.unsubscribe();
     if (this.mapFocusFrame !== undefined) {
       cancelAnimationFrame(this.mapFocusFrame);
@@ -722,6 +725,7 @@ export class App implements OnDestroy {
 
   private syncSelectedStop(): void {
     if (!this.routeStopId) {
+      this.stopArrivalsUpdates();
       if (this.selectedStop()) {
         this.arrivalsRequest?.unsubscribe();
         this.selectedStop.set(null);
@@ -738,9 +742,19 @@ export class App implements OnDestroy {
   }
 
   selectStop(stop: Stop): void {
+    this.stopArrivalsUpdates();
     this.selectedStop.set(stop);
     this.loadArrivals(stop);
+    this.arrivalsRefreshTimer = setInterval(
+      () => this.loadArrivals(stop),
+      ARRIVALS_REFRESH_INTERVAL,
+    );
     requestAnimationFrame(() => this.map?.invalidateSize({ pan: false }));
+  }
+
+  private stopArrivalsUpdates(): void {
+    if (this.arrivalsRefreshTimer) clearInterval(this.arrivalsRefreshTimer);
+    this.arrivalsRefreshTimer = undefined;
   }
 
   closeStopPanel(): void {
@@ -756,6 +770,7 @@ export class App implements OnDestroy {
         zoom: this.map.getZoom(),
       };
     }
+    this.stopArrivalsUpdates();
     this.arrivalsRequest?.unsubscribe();
     this.selectedStop.set(null);
     this.departures.set([]);

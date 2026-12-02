@@ -2,6 +2,7 @@ import type { OperatorConfig } from './interfaces/operator-config.interface';
 import type { LineStyle } from './interfaces/line-style.interface';
 import { CmetService } from './services/cmet-service';
 import { CpService } from './services/cp-service';
+import { MetroService } from './services/metro-service';
 
 export const OPERATOR_CONFIGS: readonly OperatorConfig[] = [
   {
@@ -17,6 +18,13 @@ export const OPERATOR_CONFIGS: readonly OperatorConfig[] = [
     stopBackgroundColor: 'rgb(37, 128, 59)',
     stopForegroundColor: 'white',
     service: CpService,
+  },
+  {
+    id: 'metro',
+    name: 'Metropolitano de Lisboa',
+    stopBackgroundColor: 'rgb(255, 0, 128)',
+    stopForegroundColor: 'white',
+    service: MetroService,
   },
 ];
 

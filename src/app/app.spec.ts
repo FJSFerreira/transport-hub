@@ -1,3 +1,4 @@
+import { vi } from 'vitest';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting, HttpTestingController } from '@angular/common/http/testing';
 import { provideRouter } from '@angular/router';
@@ -19,6 +20,7 @@ import {
 } from './operator-config';
 import { CmetService } from './services/cmet-service';
 import { CpService } from './services/cp-service';
+import { MetroService } from './services/metro-service';
 
 describe('App', () => {
   let http: HttpTestingController;
@@ -129,6 +131,116 @@ describe('App', () => {
     http.expectOne('/api/cp/stations').flush({ unexpected: [] });
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toContain('invalid response');
+  });
+
+  it('loads Metro stations through the configured operator service', () => {
+    const metroConfig = OPERATOR_CONFIGS.find(({ id }) => id === 'metro');
+    expect(metroConfig).toMatchObject({
+      name: 'Metropolitano de Lisboa',
+      service: MetroService,
+    });
+
+    const service = TestBed.inject(MetroService);
+    let stops: unknown;
+    service.getStops().subscribe((result) => (stops = result));
+    http.expectOne('/api/metro/stops').flush({
+      codigo: '200',
+      resposta: [
+        {
+          stop_id: 'RAT',
+          stop_name: 'Rato',
+          stop_lat: '38.7208',
+          stop_lon: '-9.1558',
+        },
+        { stop_id: 'invalid', stop_name: 'Invalid', stop_lat: null, stop_lon: null },
+      ],
+    });
+    http.expectOne('/api/metro/destinations').flush({
+      codigo: '200',
+      resposta: [
+        { id_destino: '1', nome_destino: 'Odivelas' },
+        { id_destino: '2', nome_destino: 'Senhor Roubado' },
+      ],
+    });
+
+    expect(stops).toEqual([
+      {
+        id: 'RAT',
+        name: 'Rato',
+        latitude: 38.7208,
+        longitude: -9.1558,
+      },
+    ]);
+
+    const now = Math.floor(Date.now() / 1000);
+    let arrivals: unknown;
+    service.getArrivals('RAT').subscribe((result) => (arrivals = result));
+    http.expectOne('/api/metro/stations/RAT/arrivals').flush({
+      codigo: '200',
+      resposta: [
+        { destino: '1', tempoChegada1: 2, tempoChegada2: '5', tempoChegada3: null },
+        { destino: '2', tempoChegada1: 3, tempoChegada2: '', tempoChegada3: 'invalid' },
+      ],
+    });
+
+    expect(arrivals).toHaveLength(3);
+    const arrivalRecords = arrivals as {
+      headsign: string;
+      estimated_arrival_unix: number;
+    }[];
+    expect(arrivalRecords.map(({ headsign }) => headsign)).toEqual([
+      'Odivelas',
+      'Odivelas',
+      'Senhor Roubado',
+    ]);
+    const timestampBase = arrivalRecords[0].estimated_arrival_unix - 2;
+    expect(timestampBase).toBeGreaterThanOrEqual(now);
+    expect(timestampBase).toBeLessThanOrEqual(now + 1);
+    expect(arrivalRecords.map(({ estimated_arrival_unix }) => estimated_arrival_unix)).toEqual([
+      timestampBase + 2,
+      timestampBase + 5,
+      timestampBase + 3,
+    ]);
+  });
+
+  it('refreshes departures every 60 seconds while a station is open', () => {
+    let refreshCallback: (() => void) | undefined;
+    const timerId = 123;
+    const setIntervalSpy = vi
+      .spyOn(globalThis, 'setInterval')
+      .mockImplementation((handler, delay) => {
+        if (delay === 60_000 && typeof handler === 'function') {
+          refreshCallback = () => handler();
+        }
+        return timerId;
+      });
+    const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval');
+    const fixture = TestBed.createComponent(App);
+    fixture.detectChanges();
+
+    http.expectOne('https://api.carrismetropolitana.pt/v2/stops').flush([]);
+    http.expectOne('/api/cp/stations').flush([]);
+    http.expectOne('/api/metro/stops').flush([]);
+    http.expectOne('/api/metro/destinations').flush([]);
+    http.expectOne('https://api.carrismetropolitana.pt/v2/lines').flush([]);
+
+    fixture.componentInstance.selectStop({
+      id: 'RAT',
+      name: 'Rato',
+      latitude: 38.7208,
+      longitude: -9.1558,
+      operatorIds: ['metro'],
+    });
+    http.expectOne('/api/metro/stations/RAT/arrivals').flush({ resposta: [] });
+    expect(setIntervalSpy).toHaveBeenCalledWith(expect.any(Function), 60_000);
+    expect(refreshCallback).toBeDefined();
+
+    refreshCallback?.();
+    http.expectOne('/api/metro/stations/RAT/arrivals').flush({ resposta: [] });
+
+    fixture.componentInstance.closeStopPanel();
+    expect(clearIntervalSpy).toHaveBeenCalledWith(timerId);
+    fixture.destroy();
   });
 
   describe('selectUpcomingArrivals', () => {
@@ -338,7 +450,10 @@ describe('App', () => {
     ]);
   });
 
-  afterEach(() => http.verify());
+  afterEach(() => {
+    http.verify();
+    vi.restoreAllMocks();
+  });
 
   it('should create the app', () => {
     const fixture = TestBed.createComponent(App);
@@ -354,6 +469,8 @@ describe('App', () => {
       },
     ]);
     http.expectOne('/api/cp/stations').flush([]);
+    http.expectOne('/api/metro/stops').flush([]);
+    http.expectOne('/api/metro/destinations').flush([]);
     http.expectOne('https://api.carrismetropolitana.pt/v2/lines').flush([
       {
         id: '2331',
