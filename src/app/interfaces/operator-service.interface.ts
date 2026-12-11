@@ -11,4 +11,6 @@ export interface OperatorService {
   getVehiclePositions(): Observable<VehiclePosition[]>;
   getArrivals(stopId: string): Observable<Arrival[]>;
   getPattern(patternId: string): Observable<Pattern>;
+  getTripArrivals?(tripId: string): Observable<Arrival[]>;
+  getShape?(shapeId: string): Observable<string>;
 }

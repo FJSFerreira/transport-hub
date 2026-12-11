@@ -34,11 +34,59 @@ const DEFAULT_LINE_STYLE: LineStyle = {
   backgroundColor: '#edf4ef',
   color: '#2f7650',
 };
+
+export interface VehicleStopDetail {
+  stopId: string;
+  name: string;
+  stopSequence: number;
+  estimatedUnix?: number;
+  scheduledUnix?: number;
+}
+
+export function decodeTmlPolyline(encoded: string): [number, number][] {
+  let index = 0;
+  let latitude = 0;
+  let longitude = 0;
+  const coordinates: [number, number][] = [];
+  while (index < encoded.length) {
+    let result = 0;
+    let shift = 0;
+    let byte: number;
+    do {
+      byte = encoded.charCodeAt(index++) - 63;
+      result |= (byte & 0x1f) << shift;
+      shift += 5;
+    } while (byte >= 0x20);
+    latitude += (result & 1) ? ~(result >> 1) : result >> 1;
+    result = 0;
+    shift = 0;
+    do {
+      byte = encoded.charCodeAt(index++) - 63;
+      result |= (byte & 0x1f) << shift;
+      shift += 5;
+    } while (byte >= 0x20);
+    longitude += (result & 1) ? ~(result >> 1) : result >> 1;
+    coordinates.push([latitude / 1e6, longitude / 1e6]);
+  }
+  return coordinates;
+}
 export { normalizeVehicleRecords } from './services/cmet-service';
 export type { Arrival } from './interfaces/arrival.interface';
 export type { LineStyle } from './interfaces/line-style.interface';
 export type { Stop } from './interfaces/stop.interface';
 export type { VehiclePosition } from './interfaces/vehicle-position.interface';
+
+export function vehicleBearingArrowHtml(
+  bearing: number | null | undefined,
+  backgroundColor: string,
+): string {
+  if (typeof bearing !== 'number' || !Number.isFinite(bearing)) return '';
+  return `<path
+    d="M24 2 18 13l6-3 6 3L24 2Z"
+    transform="rotate(${bearing} 24 24)"
+    style="fill:#fff;stroke:${backgroundColor}"
+  />`;
+}
 
 export function mergeOperatorStops(
   results: { operatorId: string; stops: Stop[] }[],
@@ -81,7 +129,9 @@ export function distanceBetweenCoordinates(
 export function selectUpcomingArrivals(
   arrivals: Arrival[],
   now: number,
+  windowSeconds = 24 * 60 * 60,
 ): { arrival: Arrival; timestamp: number }[] {
+  const until = now + windowSeconds;
   const future = arrivals
     .map((arrival) => {
       const estimate = arrival.estimated_arrival_unix;
@@ -96,7 +146,7 @@ export function selectUpcomingArrivals(
     })
     .filter(
       (item): item is { arrival: Arrival; timestamp: number } =>
-        item.timestamp !== null && item.timestamp >= now,
+        item.timestamp !== null && item.timestamp >= now && item.timestamp <= until,
     )
     .sort((a, b) => a.timestamp - b.timestamp);
 
@@ -105,6 +155,222 @@ export function selectUpcomingArrivals(
 
 function normalizePatternId(patternId: string): string {
   return patternId.replace(/^\[[^\]]+\]/, '');
+}
+
+export function isPatternTerminatingAtStop(
+  pattern: Pattern,
+  stop: Stop,
+  stopSequence?: number | null,
+): boolean {
+  if (pattern.path.length === 0) return false;
+  const finalStop = pattern.path.reduce((last, candidate) =>
+    candidate.stop_sequence > last.stop_sequence ? candidate : last,
+  );
+  if (finalStop.stop_id !== stop.id) return false;
+
+  const stopOccurrences = pattern.path.filter((candidate) => candidate.stop_id === stop.id);
+  if (stopOccurrences.length === 1) return true;
+  return typeof stopSequence === 'number' && stopSequence === finalStop.stop_sequence;
+}
+
+export function buildScheduledArrivals(
+  patterns: Pattern[],
+  stop: Stop,
+  now: number,
+): Arrival[] {
+  const lisbonParts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Europe/Lisbon',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date(now * 1000));
+  const datePart = (type: string) =>
+    Number(lisbonParts.find((part) => part.type === type)?.value);
+  const year = datePart('year');
+  const month = datePart('month');
+  const day = datePart('day');
+  const operationalDateNumbers: number[] = [];
+  for (let offset = -1; offset <= 1; offset++) {
+    const date = new Date(Date.UTC(year, month - 1, day + offset));
+    operationalDateNumbers.push(
+      date.getUTCFullYear() * 10_000 +
+      (date.getUTCMonth() + 1) * 100 +
+      date.getUTCDate(),
+    );
+  }
+
+  const toUnix = (
+    operationalYear: number,
+    operationalMonth: number,
+    operationalDay: number,
+    hour: number,
+    minute: number,
+    second: number,
+  ) => {
+    const extraDay = Math.floor(hour / 24);
+    const localHour = hour % 24;
+    const guessDate = new Date(
+      Date.UTC(operationalYear, operationalMonth - 1, operationalDay + extraDay, localHour, minute, second),
+    );
+    let guess = guessDate.getTime();
+    for (let iteration = 0; iteration < 2; iteration++) {
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Europe/Lisbon',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hourCycle: 'h23',
+      }).formatToParts(new Date(guess));
+      const value = (type: string) =>
+        Number(parts.find((part) => part.type === type)?.value);
+      const representedAsUtc = Date.UTC(
+        value('year'),
+        value('month') - 1,
+        value('day'),
+        value('hour'),
+        value('minute'),
+        value('second'),
+      );
+      const offset = guess - representedAsUtc;
+      guess -= offset;
+    }
+    return Math.floor(guess / 1000);
+  };
+
+  const arrivals: Arrival[] = [];
+  const arrivalKeys = new Set<string>();
+  for (const pattern of patterns) {
+    for (const trip of pattern.trips ?? []) {
+      for (const entry of trip.schedule ?? []) {
+        if (entry.stop_id !== stop.id) continue;
+        if (isPatternTerminatingAtStop(pattern, stop, entry.stop_sequence)) continue;
+        const time = entry.arrival_time_24h || entry.arrival_time;
+        if (!time) continue;
+        const match = time.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+        if (!match) continue;
+        const lineId = pattern.line_id
+          ? pattern.short_name || pattern.line_id
+          : pattern.short_name;
+        for (const operationalDate of operationalDateNumbers) {
+          if (trip.valid_on && !trip.valid_on.includes(operationalDate)) continue;
+          const operationalYear = Math.floor(operationalDate / 10_000);
+          const operationalMonth = Math.floor((operationalDate % 10_000) / 100);
+          const operationalDay = operationalDate % 100;
+          const timestamp = toUnix(
+            operationalYear,
+            operationalMonth,
+            operationalDay,
+            Number(match[1]),
+            Number(match[2]),
+            Number(match[3] ?? 0),
+          );
+          if (timestamp < now || timestamp > now + 24 * 60 * 60) continue;
+          const key = `${lineId ?? ''}:${timestamp}:${entry.stop_sequence}`;
+          if (arrivalKeys.has(key)) continue;
+          arrivalKeys.add(key);
+          arrivals.push({
+            line_id: lineId,
+            headsign: pattern.headsign,
+            pattern_id: pattern.id
+                ? pattern.id.startsWith('[')
+                  ? pattern.id
+                  : pattern.agency_id
+                    ? `[${pattern.agency_id}]${pattern.id}`
+                    : pattern.id
+              : null,
+            stop_sequence: entry.stop_sequence,
+            scheduled_arrival: new Date(timestamp * 1000).toISOString(),
+            scheduled_arrival_unix: timestamp,
+          });
+        }
+      }
+    }
+  }
+  return arrivals;
+}
+
+export function enrichTmlArrivalsFromPatterns(
+  arrivals: Arrival[],
+  patterns: Pattern[],
+): Arrival[] {
+  return arrivals.map((arrival) => {
+    if (!arrival.trip_id) return arrival;
+    const tripPattern = patterns.find((candidate) =>
+      candidate.trips?.some((trip) => trip.trip_ids?.includes(arrival.trip_id ?? '')),
+    );
+    if (tripPattern) {
+      return {
+        ...arrival,
+        line_id: tripPattern.short_name || tripPattern.line_id || arrival.line_id,
+        pattern_id: tripPattern.agency_id
+          ? `[${tripPattern.agency_id}]${tripPattern.id}`
+          : tripPattern.id,
+        headsign: tripPattern.headsign,
+      };
+    }
+    const operationalRoute = arrival.trip_id.match(/_\d{8}_([^_]+)_/)?.[1];
+    if (!operationalRoute) return arrival;
+
+    const pattern = patterns.find((candidate) => {
+      if (!candidate.route_id) return false;
+      const routeId = candidate.route_id.replace(/^\[[^\]]+\]/, '');
+      return routeId === operationalRoute || routeId.startsWith(`${operationalRoute}_`);
+    });
+    if (!pattern) return arrival;
+
+    return {
+      ...arrival,
+      line_id: pattern.short_name || pattern.line_id || arrival.line_id,
+      pattern_id: pattern.agency_id
+        ? `[${pattern.agency_id}]${pattern.id}`
+        : pattern.id,
+      headsign: pattern.headsign,
+    };
+  });
+}
+
+export function mergeEtaWithSchedule(etaArrivals: Arrival[], scheduledArrivals: Arrival[]): Arrival[] {
+  const normalizedLine = (arrival: Arrival) =>
+    arrival.line_id?.replace(/^\[[^\]]+\]/, '').replace(/_\d+$/, '') ?? '';
+  const merged = etaArrivals.map((arrival) => ({ ...arrival }));
+  const remainingScheduled: Arrival[] = [];
+
+  for (const scheduled of scheduledArrivals) {
+    const line = normalizedLine(scheduled);
+    const scheduledTime = scheduled.scheduled_arrival_unix;
+    if (typeof scheduledTime !== 'number') continue;
+    const etaIndex = merged.findIndex((eta) => {
+      const etaTime = eta.estimated_arrival_unix;
+      const sameTime = typeof etaTime === 'number' &&
+        Math.abs(etaTime - scheduledTime) <= 15 * 60;
+      if (!sameTime) return false;
+      const sameLine = normalizedLine(eta) === line;
+      const sameStopSequence =
+        eta.stop_sequence !== null &&
+        eta.stop_sequence !== undefined &&
+        scheduled.stop_sequence !== null &&
+        scheduled.stop_sequence !== undefined &&
+        eta.stop_sequence === scheduled.stop_sequence;
+      return sameLine || sameStopSequence;
+    });
+    if (etaIndex >= 0) {
+      merged[etaIndex] = {
+        ...merged[etaIndex],
+        line_id: scheduled.line_id ?? merged[etaIndex].line_id,
+        scheduled_arrival: scheduled.scheduled_arrival,
+        scheduled_arrival_unix: scheduledTime,
+        headsign: merged[etaIndex].headsign ?? scheduled.headsign,
+        pattern_id: merged[etaIndex].pattern_id ?? scheduled.pattern_id,
+      };
+    } else {
+      remainingScheduled.push(scheduled);
+    }
+  }
+
+  return [...merged, ...remainingScheduled];
 }
 
 export function isTerminatingAtStop(
@@ -119,13 +385,7 @@ export function isTerminatingAtStop(
   ) {
     return false;
   }
-  const finalStop = pattern.path.reduce((last, candidate) =>
-    candidate.stop_sequence > last.stop_sequence ? candidate : last,
-  );
-  if (finalStop.stop_id !== stop.id) return false;
-
-  const stopOccurrences = pattern.path.filter((candidate) => candidate.stop_id === stop.id);
-  return stopOccurrences.length === 1 || arrival.stop_sequence === finalStop.stop_sequence;
+  return isPatternTerminatingAtStop(pattern, stop, arrival.stop_sequence);
 }
 
 @Component({
@@ -162,8 +422,12 @@ export class App implements OnDestroy {
   private vehicleRequest?: Subscription;
   private vehicleRefreshTimer?: ReturnType<typeof setInterval>;
   private routeSubscription?: Subscription;
-  private routeOperatorId: string | null = null;
   private routeStopId: string | null = null;
+  private routeVehicleId: string | null = null;
+  private vehicleShapeLayer?: L.Polyline;
+  readonly selectedVehicle = signal<VehiclePosition | null>(null);
+  readonly vehicleStops = signal<VehicleStopDetail[]>([]);
+  readonly vehicleDetailsLoading = signal(false);
   private mapFocusFrame?: number;
   private lastMapCenter = { ...INITIAL_MAP_CENTER };
   private locationRequested = false;
@@ -224,13 +488,14 @@ export class App implements OnDestroy {
 
   constructor() {
     this.routeSubscription = this.route.paramMap.subscribe((params) => {
-      this.routeOperatorId = params.get('operator') ?? params.get('operatorId');
       this.routeStopId = params.get('stop') ?? params.get('stopId');
+      this.routeVehicleId = params.get('vehicle') ?? params.get('vehicleId');
       const routeView = params.get('view');
       if (routeView === 'map' || routeView === 'list') {
         this.applyRouteView(routeView);
       }
       this.syncSelectedStop();
+      this.syncSelectedVehicle();
     });
 
     effect((onCleanup) => {
@@ -258,6 +523,16 @@ export class App implements OnDestroy {
           for (const line of records) {
             const style = this.toLineStyle(line);
             if (style) {
+              if (line.agency_id) {
+                for (const key of [line.id, line.short_name]) {
+                  if (key !== undefined && key !== null) {
+                    styles.set(
+                      this.operatorAgencyLineStyleKey(operatorId, line.agency_id, String(key)),
+                      style,
+                    );
+                  }
+                }
+              }
               for (const key of [line.id, line.short_name]) {
                 if (key !== undefined && key !== null) {
                   styles.set(this.operatorLineStyleKey(operatorId, String(key)), style);
@@ -500,6 +775,7 @@ export class App implements OnDestroy {
           alt: lineNumber ? `Linha ${lineNumber}` : 'Autocarro',
           zIndexOffset: 1000,
         }).addTo(vehicleLayer);
+        newMarker.on('click', () => this.selectVehicle(vehicle));
         this.vehicleMarkers.set(vehicle.id, newMarker);
       }
     }
@@ -510,6 +786,7 @@ export class App implements OnDestroy {
       this.vehicleMarkers.delete(id);
       this.vehiclePositions.delete(id);
     }
+    this.syncSelectedVehicle();
   }
 
   private formatVehicleLineId(routeId: string): string {
@@ -522,7 +799,11 @@ export class App implements OnDestroy {
 
   private vehicleIcon(vehicle: VehiclePosition): L.DivIcon {
     const lineNumber = this.vehicleLineNumber(vehicle);
-    const style = this.lineStyle(vehicle.operatorId, lineNumber);
+    const style = this.lineStyle(vehicle.operatorId, lineNumber, vehicle.agencyId);
+    const isSelected = this.selectedVehicle()?.id === vehicle.id;
+    const selectedRing = isSelected
+      ? '<circle cx="24" cy="24" r="19" fill="none" stroke="#2f7650" stroke-width="4" />'
+      : '';
     const escapedLineNumber = lineNumber.replace(/[&<>"']/g, (character) => ({
       '&': '&amp;',
       '<': '&lt;',
@@ -530,18 +811,14 @@ export class App implements OnDestroy {
       '"': '&quot;',
       "'": '&#39;',
     })[character] ?? character);
-    const bearing = vehicle.bearing ?? 0;
     return L.divIcon({
       className: 'vehicle-marker-icon',
       html: `<span class="vehicle-marker">
         <svg class="vehicle-marker-symbol" viewBox="0 0 48 48" aria-hidden="true">
+          ${selectedRing}
           <circle cx="24" cy="24" r="15" style="fill:${style.backgroundColor}" />
           ${lineNumber ? `<text class="vehicle-marker-label" x="24" y="27" text-anchor="middle" style="fill:${style.color}">${escapedLineNumber}</text>` : ''}
-          <path
-            d="M24 2 18 13l6-3 6 3L24 2Z"
-            transform="rotate(${bearing} 24 24)"
-            style="fill:#fff;stroke:${style.backgroundColor}"
-          />
+          ${vehicleBearingArrowHtml(vehicle.bearing, style.backgroundColor)}
         </svg>
       </span>`,
       iconSize: [56, 56],
@@ -550,6 +827,7 @@ export class App implements OnDestroy {
   }
 
   private vehicleLineNumber(vehicle: VehiclePosition): string {
+    if (vehicle.routeShortName) return vehicle.routeShortName;
     const route = vehicle.routeId && vehicle.operatorId
       ? this.vehicleLinesByRoute.get(this.vehicleRouteKey(vehicle.operatorId, vehicle.routeId))
       : undefined;
@@ -647,9 +925,7 @@ export class App implements OnDestroy {
   }
 
   showStop(stop: Stop): void {
-    const operatorId = stop.operatorIds?.[0] ?? OPERATOR_CONFIGS[0]?.id;
-    if (!operatorId) return;
-    void this.router.navigate([operatorId, stop.id]);
+    void this.router.navigate(['stop', stop.id]);
   }
 
   private applyRouteView(view: 'map' | 'list'): void {
@@ -741,6 +1017,34 @@ export class App implements OnDestroy {
     this.selectStop(stop);
   }
 
+  private syncSelectedVehicle(): void {
+    if (!this.routeVehicleId) {
+      if (this.selectedVehicle()) {
+        this.closeVehiclePanel();
+      }
+      return;
+    }
+    let routeVehicleId = this.routeVehicleId;
+    try {
+      routeVehicleId = decodeURIComponent(routeVehicleId);
+    } catch {
+      // Keep the raw route value if it is not valid URI encoding.
+    }
+    const bareRouteVehicleId = routeVehicleId.includes(':')
+      ? routeVehicleId.slice(routeVehicleId.indexOf(':') + 1)
+      : routeVehicleId;
+    const vehicle = [...this.vehiclePositions.values()].find((item) =>
+      item.id === routeVehicleId ||
+      item.id.endsWith(`:${routeVehicleId}`) ||
+      item.id.endsWith(routeVehicleId) ||
+      item.id === bareRouteVehicleId ||
+      item.id.endsWith(`:${bareRouteVehicleId}`) ||
+      item.id.endsWith(bareRouteVehicleId),
+    );
+    if (!vehicle || this.selectedVehicle()?.id === vehicle.id) return;
+    this.selectVehicle(vehicle);
+  }
+
   selectStop(stop: Stop): void {
     this.stopArrivalsUpdates();
     this.selectedStop.set(stop);
@@ -750,6 +1054,124 @@ export class App implements OnDestroy {
       ARRIVALS_REFRESH_INTERVAL,
     );
     requestAnimationFrame(() => this.map?.invalidateSize({ pan: false }));
+  }
+
+  selectVehicle(vehicle: VehiclePosition): void {
+    this.selectedVehicle.set(vehicle);
+    this.updateAllVehicleMarkers();
+    this.vehicleStops.set([]);
+    this.vehicleDetailsLoading.set(true);
+    void this.router.navigate(['vehicle', vehicle.id]);
+
+    const operatorService = this.operatorServices.find(({ id }) => id === vehicle.operatorId);
+    if (!operatorService || !vehicle.patternId) {
+      this.vehicleDetailsLoading.set(false);
+      this.highlightVehicleShape(vehicle);
+      return;
+    }
+    const service = operatorService.service;
+    forkJoin({
+      pattern: service.getPattern(vehicle.patternId),
+      eta: vehicle.tripId && service.getTripArrivals
+        ? service.getTripArrivals(vehicle.tripId)
+        : of([]),
+      shape: service.getShape && (vehicle.shapeId || '')
+        ? service.getShape(vehicle.shapeId!)
+        : of(vehicle.shapeId ? '' : ''),
+    }).subscribe({
+      next: ({ pattern, eta, shape }) => {
+        this.highlightPatternShape(pattern, shape);
+        const now = Math.floor(Date.now() / 1000);
+        const stopSequenceFromVehicle = vehicle.stopId
+          ? pattern.path.find((entry) => entry.stop_id === vehicle.stopId)?.stop_sequence
+          : undefined;
+        const etaSequences = eta
+          .map((arrival) => arrival.stop_sequence)
+          .filter((sequence): sequence is number => typeof sequence === 'number');
+        const currentSequence = stopSequenceFromVehicle
+          ?? (etaSequences.length ? Math.min(...etaSequences) : 0);
+        const details = pattern.path
+          .filter((entry) => entry.stop_sequence >= currentSequence)
+          .map((entry): VehicleStopDetail => {
+            const stop = this.stops().find((item) => item.id === entry.stop_id);
+            const scheduled = stop
+              ? buildScheduledArrivals([pattern], stop, now)
+              : [];
+            const etaArrival = eta.find((arrival) =>
+              arrival.stop_id === entry.stop_id ||
+              arrival.stop_sequence === entry.stop_sequence,
+            );
+            const scheduledArrival = scheduled.find((arrival) =>
+              arrival.stop_sequence === entry.stop_sequence,
+            );
+            return {
+              stopId: entry.stop_id,
+              name: stop?.name ?? `Paragem ${entry.stop_id}`,
+              stopSequence: entry.stop_sequence,
+              estimatedUnix: etaArrival?.estimated_arrival_unix ?? undefined,
+              scheduledUnix: scheduledArrival?.scheduled_arrival_unix ?? undefined,
+            };
+          });
+        this.vehicleStops.set(details);
+        this.vehicleDetailsLoading.set(false);
+      },
+      error: () => {
+        this.vehicleDetailsLoading.set(false);
+      },
+    });
+  }
+
+  closeVehiclePanel(): void {
+    this.selectedVehicle.set(null);
+    this.updateAllVehicleMarkers();
+    this.vehicleStops.set([]);
+    if (this.vehicleShapeLayer && this.map) {
+      this.map.removeLayer(this.vehicleShapeLayer);
+      this.vehicleShapeLayer = undefined;
+    }
+  }
+
+  closeVehicleSelection(): void {
+    this.closeVehiclePanel();
+    void this.router.navigate([this.view()]);
+  }
+
+  private highlightVehicleShape(vehicle: VehiclePosition): void {
+    if (!vehicle.shapeId) return;
+    const operatorService = this.operatorServices.find(({ id }) => id === vehicle.operatorId)?.service;
+    if (!operatorService?.getShape) return;
+    operatorService.getShape(vehicle.shapeId).subscribe({
+      next: (encodedPolyline) => {
+        if (!this.map) return;
+        if (this.vehicleShapeLayer) this.map.removeLayer(this.vehicleShapeLayer);
+        this.vehicleShapeLayer = L.polyline(decodeTmlPolyline(encodedPolyline), {
+          color: '#2f7650',
+          weight: 5,
+          opacity: 0.9,
+        }).addTo(this.map);
+        this.map.fitBounds(this.vehicleShapeLayer.getBounds(), {
+          padding: [32, 32],
+          maxZoom: 15,
+        });
+      },
+    });
+  }
+
+  private highlightPatternShape(pattern: Pattern, shapeFallback = ''): void {
+    if (!this.map) return;
+    const encodedPolyline = pattern.shape_polyline || shapeFallback;
+    if (!encodedPolyline) return;
+    if (this.vehicleShapeLayer) this.map.removeLayer(this.vehicleShapeLayer);
+    const coordinates = decodeTmlPolyline(encodedPolyline);
+    this.vehicleShapeLayer = L.polyline(coordinates, {
+      color: pattern.color ?? '#2f7650',
+      weight: 5,
+      opacity: 0.9,
+    }).addTo(this.map);
+    this.map.fitBounds(this.vehicleShapeLayer.getBounds(), {
+      padding: [32, 32],
+      maxZoom: 15,
+    });
   }
 
   private stopArrivalsUpdates(): void {
@@ -795,20 +1217,47 @@ export class App implements OnDestroy {
     return lineId?.replace(/^\[[^\]]+\]/, '') || '—';
   }
 
-  lineStyle(operatorId: string | undefined, lineId?: string): LineStyle {
+  lineStyle(operatorId: string | undefined, lineId?: string, agencyId?: string): LineStyle {
     if (!operatorId || !lineId) {
       return getOperatorLineStyle(operatorId) ?? DEFAULT_LINE_STYLE;
     }
-    return (
-      this.lineStyles().get(this.operatorLineStyleKey(operatorId, lineId)) ??
-      this.lineStyles().get(this.operatorLineStyleKey(operatorId, this.formatLineId(lineId))) ??
-      getOperatorLineStyle(operatorId) ??
-      DEFAULT_LINE_STYLE
-    );
+    const normalizedLineId = this.formatLineId(lineId);
+    if (agencyId) {
+      for (const key of [lineId, normalizedLineId]) {
+        const style = this.lineStyles().get(
+          this.operatorAgencyLineStyleKey(operatorId, agencyId, key),
+        );
+        if (style) return style;
+      }
+      return getOperatorLineStyle(operatorId) ?? DEFAULT_LINE_STYLE;
+    }
+
+    const exactMatches = [
+      this.operatorLineStyleKey(operatorId, lineId),
+      this.operatorLineStyleKey(operatorId, normalizedLineId),
+    ];
+    for (const key of exactMatches) {
+      const style = this.lineStyles().get(key);
+      if (style) return style;
+    }
+
+    const suffix = `:${normalizedLineId}`;
+    for (const [key, style] of this.lineStyles()) {
+      if (key.startsWith(`${operatorId}:`) && key.endsWith(suffix)) return style;
+    }
+    return getOperatorLineStyle(operatorId) ?? DEFAULT_LINE_STYLE;
   }
 
   private operatorLineStyleKey(operatorId: string, lineId: string): string {
     return `${operatorId}:${lineId}`;
+  }
+
+  private operatorAgencyLineStyleKey(
+    operatorId: string,
+    agencyId: string,
+    lineId: string,
+  ): string {
+    return `${operatorId}:${agencyId}:${lineId}`;
   }
 
   isEstimatedArrival(arrival: Arrival, timestamp: number): boolean {
@@ -864,10 +1313,12 @@ export class App implements OnDestroy {
             );
             const patternIds = [
               ...new Set(
-                operatorDepartures
-                  .map(({ arrival }) => arrival.pattern_id)
-                  .filter((patternId): patternId is string => Boolean(patternId))
-                  .map(normalizePatternId),
+                [
+                  ...operatorDepartures
+                    .map(({ arrival }) => arrival.pattern_id)
+                    .filter((patternId): patternId is string => Boolean(patternId)),
+                  ...(stop.pattern_ids ?? []),
+                ],
               ),
             ];
             if (!patternIds.length) return of(operatorDepartures);
@@ -876,13 +1327,31 @@ export class App implements OnDestroy {
             ).pipe(
               map((patterns) => {
                 const patternsById = new Map(patterns.map((pattern) => [pattern.id, pattern]));
-                return operatorDepartures.filter(({ arrival }) => {
+                const filteredEta = operatorDepartures.filter(({ arrival }) => {
                   const patternId = arrival.pattern_id
                     ? normalizePatternId(arrival.pattern_id)
                     : '';
                   const pattern = patternsById.get(patternId);
-                  return !pattern || !isTerminatingAtStop(arrival, pattern, stop);
+                  if (pattern) {
+                    return !isTerminatingAtStop(arrival, pattern, stop);
+                  }
+                  return !patterns.some((candidate) =>
+                    isPatternTerminatingAtStop(candidate, stop, arrival.stop_sequence),
+                  );
                 });
+                const scheduled = buildScheduledArrivals(patterns, stop, now);
+                const enrichedEta = enrichTmlArrivalsFromPatterns(
+                  filteredEta.map(({ arrival }) => arrival),
+                  patterns,
+                );
+                const merged = mergeEtaWithSchedule(
+                  enrichedEta,
+                  scheduled,
+                );
+                return selectUpcomingArrivals(merged, now).map((departure) => ({
+                  ...departure,
+                  operatorId: id,
+                }));
               }),
             );
           }),

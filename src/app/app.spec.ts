@@ -7,9 +7,11 @@ import {
   App,
   distanceBetweenCoordinates,
   isTerminatingAtStop,
+  isPatternTerminatingAtStop,
   mergeOperatorStops,
   normalizeVehicleRecords,
   selectUpcomingArrivals,
+  vehicleBearingArrowHtml,
 } from './app';
 import { routes } from './app.routes';
 import { DepartureItemComponent } from './components/departure-item.component';
@@ -293,6 +295,16 @@ describe('App', () => {
         },
         currentStop,
       )).toBe(false);
+
+      const scheduledPattern = {
+        id: '2927_0_1',
+        path: [
+          { stop_id: '181007', stop_sequence: 0 },
+          { stop_id: '180291', stop_sequence: 32 },
+        ],
+      };
+      expect(isPatternTerminatingAtStop(scheduledPattern, currentStop, 32)).toBe(true);
+      expect(isPatternTerminatingAtStop(scheduledPattern, currentStop, 0)).toBe(false);
     });
 
     it('merges stops from operators while preserving each operator and line', () => {
@@ -359,7 +371,7 @@ describe('App', () => {
       )).toBe(true);
     });
 
-    it('shows every future trip without a time-window limit', () => {
+    it('shows future trips only within the next 24 hours', () => {
       const now = 1_000;
       const selected = selectUpcomingArrivals(
         [
@@ -367,7 +379,8 @@ describe('App', () => {
           { line_id: 'first', scheduled_arrival_unix: 1_100 },
           { line_id: 'second', scheduled_arrival_unix: 1_500 },
           { line_id: 'third', scheduled_arrival_unix: 2_000 },
-          { line_id: 'later', scheduled_arrival_unix: 8_201 },
+          { line_id: 'later', scheduled_arrival_unix: now + 24 * 60 * 60 },
+          { line_id: 'outside', scheduled_arrival_unix: now + 24 * 60 * 60 + 1 },
         ],
         now,
       );
@@ -436,6 +449,12 @@ describe('App', () => {
           route_id: '[LA77N]1721_0',
           stop_id: '180598',
         },
+        {
+          id: '[LA77N]766',
+          lat: 38.76,
+          lon: -9.20,
+          bearing: null,
+        },
         { id: 'invalid', lat: null, lon: -9.19 },
       ]),
     ).toEqual([
@@ -447,7 +466,19 @@ describe('App', () => {
         routeId: '[LA77N]1721_0',
         stopId: '180598',
       },
+      {
+        id: '[LA77N]766',
+        latitude: 38.76,
+        longitude: -9.20,
+      },
     ]);
+  });
+
+  it('omits the vehicle bearing arrow when bearing is missing or null', () => {
+    expect(vehicleBearingArrowHtml(null, '#112233')).toBe('');
+    expect(vehicleBearingArrowHtml(undefined, '#112233')).toBe('');
+    expect(vehicleBearingArrowHtml(Number.NaN, '#112233')).toBe('');
+    expect(vehicleBearingArrowHtml(225, '#112233')).toContain('rotate(225 24 24)');
   });
 
   afterEach(() => {

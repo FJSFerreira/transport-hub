@@ -1,31 +1,32 @@
 import type { OperatorConfig } from './interfaces/operator-config.interface';
 import type { LineStyle } from './interfaces/line-style.interface';
+import { TmlService } from './services/tml-service';
 import { CmetService } from './services/cmet-service';
 import { CpService } from './services/cp-service';
 import { MetroService } from './services/metro-service';
 
 export const OPERATOR_CONFIGS: readonly OperatorConfig[] = [
   {
-    id: 'cmet',
-    name: 'Carris Metropolitana',
+    id: 'tml',
+    name: 'TML',
     stopBackgroundColor: 'rgb(255, 221, 0)',
     stopForegroundColor: 'white',
-    service: CmetService,
-  },
-  {
-    id: 'cp',
-    name: 'Comboios de Portugal',
-    stopBackgroundColor: 'rgb(37, 128, 59)',
-    stopForegroundColor: 'white',
-    service: CpService,
-  },
-  {
-    id: 'metro',
-    name: 'Metropolitano de Lisboa',
-    stopBackgroundColor: 'rgb(255, 0, 128)',
-    stopForegroundColor: 'white',
-    service: MetroService,
-  },
+    service: TmlService,
+   },
+  // {
+  //   id: 'cp',
+  //   name: 'Comboios de Portugal',
+  //   stopBackgroundColor: 'rgb(37, 128, 59)',
+  //   stopForegroundColor: 'white',
+  //   service: CpService,
+  // },
+  // {
+  //   id: 'metro',
+  //   name: 'Metropolitano de Lisboa',
+  //   stopBackgroundColor: 'rgb(255, 0, 128)',
+  //   stopForegroundColor: 'white',
+  //   service: MetroService,
+  // },
 ];
 
 export function getOperatorLineStyle(operatorId: string | undefined): LineStyle | undefined {

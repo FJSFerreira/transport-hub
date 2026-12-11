@@ -7,5 +7,6 @@ export interface Stop {
   locality_name?: string;
   parish_name?: string;
   line_ids?: string[];
+  pattern_ids?: string[];
   operatorIds?: string[];
 }

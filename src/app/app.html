@@ -32,7 +32,7 @@
             message="A carregar as paragens da rede metropolitana."
           />
         } @else if (view() === 'map') {
-          <div class="map-layout" [class.with-departures]="selectedStop()">
+          <div class="map-layout" [class.with-departures]="selectedStop() || selectedVehicle()">
             <app-map-view
               [visibleCount]="filteredStops().length"
               [vehicleError]="vehicleError()"
@@ -48,6 +48,55 @@
                 (close)="closeStopPanel()"
                 (retry)="retryArrivals()"
               />
+            }
+            @if (selectedVehicle(); as vehicle) {
+              <aside class="departures-panel" aria-label="Próximas paragens">
+                <div class="departures-panel-header">
+                  <div>
+                    <p class="departures-eyebrow">VEÍCULO {{ vehicle.id.split(':').pop() }}</p>
+                    <h2>{{ vehicle.routeShortName || 'Percurso' }}</h2>
+                  </div>
+                  <button type="button" class="close-panel" aria-label="Fechar veículo" (click)="closeVehicleSelection()">×</button>
+                </div>
+                <div class="departures-panel-subhead">
+                  <strong>Próximas paragens</strong>
+                  <span>{{ vehicleStops().length }} paragens</span>
+                </div>
+                @if (vehicleDetailsLoading()) {
+                  <div class="departures-state"><p>A carregar percurso…</p></div>
+                } @else {
+                  <div class="departures-list">
+                    @for (item of vehicleStops(); track item.stopId) {
+                      <article class="departure-item">
+                        <strong class="departure-line" [attr.title]="'Paragem ' + item.stopId">
+                          {{ item.stopId }}
+                        </strong>
+                        <div class="departure-details">
+                          <strong>{{ item.name }}</strong>
+                        </div>
+                        <time
+                          [class.estimated-arrival]="item.estimatedUnix !== undefined"
+                          [attr.aria-label]="item.estimatedUnix !== undefined
+                            ? 'Hora estimada ' + formatDeparture(item.estimatedUnix)
+                            : item.scheduledUnix !== undefined
+                              ? 'Hora prevista ' + formatDeparture(item.scheduledUnix)
+                              : 'Sem horário'"
+                        >
+                          @if (item.estimatedUnix) {
+                            <span class="departure-time-primary">
+                              {{ formatDeparture(item.estimatedUnix) }}
+                            </span>
+                          } @else if (item.scheduledUnix) {
+                            {{ formatDeparture(item.scheduledUnix) }}
+                          } @else {
+                            —
+                          }
+                        </time>
+                      </article>
+                    }
+                  </div>
+                }
+              </aside>
             }
           </div>
         } @else {

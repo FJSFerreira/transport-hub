@@ -29,11 +29,31 @@ export class DepartureItemComponent {
       };
     }
     const normalizedLineId = this.normalizedLineId(lineId);
-    const operatorStyle = operatorId
-      ? this.lineStyles().get(`${operatorId}:${lineId}`) ??
-        this.lineStyles().get(`${operatorId}:${normalizedLineId}`) ??
-        this.lineStyles().get(`${operatorId}:${this.formatLineId()}`)
-      : undefined;
+    const agencyMatch = arrival.pattern_id?.match(/^\[([^\]]+)\]/);
+    const agencyId = agencyMatch?.[1];
+    const agencyKey = operatorId && agencyId
+      ? [
+          `${operatorId}:${agencyId}:${lineId}`,
+          `${operatorId}:${agencyId}:${normalizedLineId}`,
+          `${operatorId}:${agencyId}:${this.formatLineId()}`,
+        ]
+      : [];
+    const exactKey = operatorId
+      ? [
+          `${operatorId}:${lineId}`,
+          `${operatorId}:${normalizedLineId}`,
+          `${operatorId}:${this.formatLineId()}`,
+        ]
+      : [];
+    const operatorStyle = [...agencyKey, ...exactKey]
+      .map((key) => this.lineStyles().get(key))
+      .find((style) => Boolean(style)) ??
+      (operatorId
+        ? [...this.lineStyles()].find(([key]) =>
+            key.startsWith(`${operatorId}:`) &&
+            key.endsWith(`:${normalizedLineId}`)
+          )?.[1]
+        : undefined);
     return operatorStyle ?? getOperatorLineStyle(operatorId) ?? {
       backgroundColor: '#edf4ef',
       color: '#2f7650',

@@ -1,5 +1,7 @@
 export interface Arrival {
   cancelled?: boolean;
+  trip_id?: string;
+  stop_id?: string;
   line_id?: string;
   headsign?: string;
   pattern_id?: string | null;
@@ -8,5 +10,4 @@ export interface Arrival {
   scheduled_arrival_unix?: number | null;
   estimated_arrival?: string | null;
   estimated_arrival_unix?: number | null;
-  observed_arrival_unix?: number | null;
 }

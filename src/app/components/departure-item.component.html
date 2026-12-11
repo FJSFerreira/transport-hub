@@ -3,6 +3,7 @@
     class="departure-line"
     [style.background-color]="lineStyle().backgroundColor"
     [style.color]="lineStyle().color"
+    [attr.title]="formatLineId()"
   >
     {{ formatLineId() }}
   </strong>
@@ -17,9 +18,6 @@
     [attr.aria-label]="departureAriaLabel()"
   >
     <span class="departure-time-primary">
-      @if (isEstimatedArrival() && !departure().arrival.cancelled) {
-        <span class="realtime-indicator" aria-hidden="true"></span>
-      }
       {{ formatDeparture() }}
     </span>
     @if (scheduledDepartureTime(); as scheduledTime) {
